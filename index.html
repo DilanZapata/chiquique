@@ -90,6 +90,7 @@ button, input { font: inherit; color: inherit; }
 }
 .btn:hover { border-color: hsl(var(--lg-hue) 75% 70% / .6); box-shadow: 0 0 22px var(--lg-accent-glow), inset 0 1px 0 var(--lg-highlight); }
 .btn:active { transform: scale(.97); }
+.btn:disabled { opacity: .6; cursor: default; }
 .btn svg { width: 18px; height: 18px; }
 .btn--primary {
   background: linear-gradient(135deg, var(--lg-accent), var(--lg-accent-deep));
@@ -276,25 +277,22 @@ input:focus { outline: none; border-color: var(--lg-accent-soft); box-shadow: 0 
       <button class="btn btn--small" type="button" id="exportBtn">Descargar respaldo</button>
       <button class="btn btn--small" type="button" id="importBtn">Cargar respaldo</button>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
-      <span class="spacer"></span>
-      <button class="btn btn--small" type="button" id="changePass">Cambiar clave</button>
     </div>
   </section>
 
   <main class="grid" id="grid"></main>
   <div class="lg-panel empty" id="empty" hidden>
-    <strong>Aún no hay accesos</strong>
-    Entra a Admin para agregar el primero.
+    <strong id="emptyTitle"></strong>
+    <span id="emptyText"></span>
   </div>
 </div>
 
 <div class="veil" id="veil" hidden>
   <div class="lg-panel lg-panel--strong modal" role="dialog" aria-modal="true" aria-labelledby="mTitle">
-    <h2 id="mTitle"></h2>
-    <p id="mText"></p>
+    <h2 id="mTitle">Entrar a Admin</h2>
+    <p>Escribe la clave para agregar o cambiar accesos.</p>
     <form id="mForm" novalidate>
-      <input type="password" id="mPass" placeholder="Clave" autocomplete="off">
-      <input type="password" id="mPass2" placeholder="Repite la clave" autocomplete="off" hidden>
+      <input type="password" id="mPass" placeholder="Clave" aria-label="Clave" autocomplete="current-password">
       <span class="msg" id="mMsg" role="alert"></span>
       <div class="row">
         <button class="btn btn--ghost" type="button" id="mCancel">Cancelar</button>
@@ -306,17 +304,30 @@ input:focus { outline: none; border-color: var(--lg-accent-soft); box-shadow: 0 
 
 <script>
 (() => {
-  const KEY_LINKS = 'chiquique.links', KEY_PASS = 'chiquique.pass';
   const $ = id => document.getElementById(id);
-  let links = load(), isAdmin = false, editingId = null, pendingIcon = null;
+  let links = [], isAdmin = false, loadError = '', editingId = null, pendingIcon = null;
 
-  function load() {
-    try { const v = JSON.parse(localStorage.getItem(KEY_LINKS)); return Array.isArray(v) ? v : []; }
-    catch { return []; }
+  async function api(method, route, body) {
+    let r;
+    try {
+      r = await fetch('/api/' + route, {
+        method, credentials: 'same-origin',
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined
+      });
+    } catch { throw new Error('No hay conexión con el servidor.'); }
+    let data = null;
+    try { data = await r.json(); } catch {}
+    if (!r.ok) { const e = new Error((data && data.error) || 'Error del servidor.'); e.status = r.status; throw e; }
+    return data;
   }
-  function save() {
-    try { localStorage.setItem(KEY_LINKS, JSON.stringify(links)); return true; }
-    catch { return false; }
+  // Operación de admin: si la sesión venció, vuelve a la vista normal.
+  async function adminCall(method, route, body) {
+    try { return await api(method, route, body); }
+    catch (e) {
+      if (e.status === 401) { isAdmin = false; render(); alert(e.message); }
+      throw e;
+    }
   }
 
   function cleanUrl(raw) {
@@ -331,17 +342,6 @@ input:focus { outline: none; border-color: var(--lg-accent-soft); box-shadow: 0 
   const host = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
   const okIcon = s => typeof s === 'string' && s.startsWith('data:image/');
 
-  async function hash(text) {
-    const salted = 'chiquique|' + text;
-    if (window.crypto && crypto.subtle) {
-      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salted));
-      return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-    let h = 5381;
-    for (const c of salted) h = ((h << 5) + h + c.charCodeAt(0)) >>> 0;
-    return 'x' + h.toString(16);
-  }
-
   /* ---------- Pintar ---------- */
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -349,13 +349,14 @@ input:focus { outline: none; border-color: var(--lg-accent-soft); box-shadow: 0 
     if (text != null) n.textContent = text;
     return n;
   }
-  function render() {
+  function render(animate) {
     const grid = $('grid');
     grid.replaceChildren();
     links.forEach((l, i) => {
       const label = l.name || host(l.url);
       const tile = el('article', 'lg-panel tile');
-      tile.style.animationDelay = Math.min(i * 40, 400) + 'ms';
+      if (animate) tile.style.animationDelay = Math.min(i * 40, 400) + 'ms';
+      else tile.style.animation = 'none';
       const a = el('a');
       a.href = l.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       a.setAttribute('aria-label', 'Abrir ' + label);
@@ -376,6 +377,8 @@ input:focus { outline: none; border-color: var(--lg-accent-soft); box-shadow: 0 
       grid.append(tile);
     });
     $('empty').hidden = links.length > 0;
+    $('emptyTitle').textContent = loadError ? 'No se pudieron cargar los accesos' : 'Aún no hay accesos';
+    $('emptyText').textContent = loadError || 'Entra a Admin para agregar el primero.';
     $('admin').hidden = !isAdmin;
     $('adminBtnText').textContent = isAdmin ? 'Salir de admin' : 'Admin';
   }
@@ -432,24 +435,28 @@ input:focus { outline: none; border-color: var(--lg-accent-soft); box-shadow: 0 
     $('cancelEdit').hidden = false;
     $('admin').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
-  function remove(id) {
+  async function remove(id) {
     const l = links.find(x => x.id === id); if (!l) return;
     if (!confirm('¿Eliminar el acceso "' + (l.name || host(l.url)) + '"?')) return;
-    links = links.filter(x => x.id !== id);
-    save(); if (editingId === id) resetForm(); render();
+    try {
+      links = await adminCall('DELETE', 'links/' + id);
+      if (editingId === id) resetForm();
+      render();
+    } catch (e) { if (e.status !== 401) msg(e.message); }
   }
   $('cancelEdit').onclick = resetForm;
-  $('linkForm').onsubmit = e => {
+  $('linkForm').onsubmit = async e => {
     e.preventDefault();
     const url = cleanUrl($('url').value);
     if (!pendingIcon) return msg('Falta el icono.');
     if (!url) return msg('El link no es válido.');
     const data = { icon: pendingIcon, url, name: $('name').value.trim() };
-    const before = links.slice();
-    if (editingId) links = links.map(l => l.id === editingId ? { ...l, ...data } : l);
-    else links = [...links, { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...data }];
-    if (!save()) { links = before; return msg('No hay espacio para guardar. Usa un icono más liviano.'); }
-    resetForm(); render();
+    $('saveBtn').disabled = true; msg('');
+    try {
+      links = editingId ? await adminCall('PUT', 'links/' + editingId, data) : await adminCall('POST', 'links', data);
+      resetForm(); render();
+    } catch (err) { if (err.status !== 401) msg(err.message); }
+    finally { $('saveBtn').disabled = false; }
   };
 
   /* ---------- Respaldo ---------- */
@@ -462,59 +469,46 @@ input:focus { outline: none; border-color: var(--lg-accent-soft); box-shadow: 0 
   $('importFile').onchange = async e => {
     const file = e.target.files[0]; e.target.value = '';
     if (!file) return;
-    try {
-      const arr = JSON.parse(await file.text());
-      if (!Array.isArray(arr)) throw 0;
-      const clean = arr.map((l, i) => ({
-        id: 'i' + Date.now().toString(36) + i,
-        url: cleanUrl(String(l.url || '')),
-        name: String(l.name || '').slice(0, 40),
-        icon: okIcon(l.icon) ? l.icon : ''
-      })).filter(l => l.url);
-      if (!clean.length) throw 0;
-      if (links.length && !confirm('Esto reemplaza los ' + links.length + ' accesos actuales por los ' + clean.length + ' del respaldo. ¿Continuar?')) return;
-      const before = links; links = clean;
-      if (!save()) { links = before; return msg('No hay espacio para cargar ese respaldo.'); }
-      resetForm(); render();
-    } catch { msg('Ese archivo no es un respaldo válido.'); }
+    let arr;
+    try { arr = JSON.parse(await file.text()); if (!Array.isArray(arr) || !arr.length) throw 0; }
+    catch { return msg('Ese archivo no es un respaldo válido.'); }
+    if (links.length && !confirm('Esto reemplaza los ' + links.length + ' accesos actuales por los del respaldo. ¿Continuar?')) return;
+    try { links = await adminCall('PUT', 'links', { links: arr }); resetForm(); render(); }
+    catch (err) { if (err.status !== 401) msg(err.message); }
   };
 
   /* ---------- Clave ---------- */
-  let modalMode = null;
-  function openModal(mode) {
-    modalMode = mode;
-    const create = mode !== 'login';
-    $('mTitle').textContent = mode === 'login' ? 'Entrar a Admin' : mode === 'create' ? 'Crea tu clave' : 'Nueva clave';
-    $('mText').textContent = mode === 'login' ? 'Escribe la clave para agregar o cambiar accesos.'
-      : 'Mínimo 4 caracteres. Se guarda solo en este navegador.';
-    $('mOk').textContent = mode === 'login' ? 'Entrar' : 'Guardar clave';
-    $('mPass').value = ''; $('mPass2').value = ''; $('mPass2').hidden = !create; $('mMsg').textContent = '';
-    $('mPass').autocomplete = create ? 'new-password' : 'current-password';
+  function openModal() {
+    $('mPass').value = ''; $('mMsg').textContent = '';
     $('veil').hidden = false; $('mPass').focus();
   }
-  function closeModal() { $('veil').hidden = true; modalMode = null; $('adminBtn').focus(); }
+  function closeModal() { $('veil').hidden = true; $('adminBtn').focus(); }
   $('mCancel').onclick = closeModal;
   $('veil').onmousedown = e => { if (e.target === $('veil')) closeModal(); };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('veil').hidden) closeModal(); });
   $('mForm').onsubmit = async e => {
     e.preventDefault();
-    const p = $('mPass').value;
-    if (modalMode === 'login') {
-      if (await hash(p) !== localStorage.getItem(KEY_PASS)) { $('mMsg').textContent = 'Clave incorrecta.'; $('mPass').select(); return; }
-    } else {
-      if (p.length < 4) { $('mMsg').textContent = 'Usa al menos 4 caracteres.'; return; }
-      if (p !== $('mPass2').value) { $('mMsg').textContent = 'Las claves no coinciden.'; return; }
-      localStorage.setItem(KEY_PASS, await hash(p));
-    }
-    isAdmin = true; closeModal(); render();
+    $('mOk').disabled = true;
+    try {
+      await api('POST', 'login', { password: $('mPass').value });
+      isAdmin = true; closeModal(); render();
+    } catch (err) { $('mMsg').textContent = err.message; $('mPass').select(); }
+    finally { $('mOk').disabled = false; }
   };
-  $('adminBtn').onclick = () => {
-    if (isAdmin) { isAdmin = false; resetForm(); render(); return; }
-    openModal(localStorage.getItem(KEY_PASS) ? 'login' : 'create');
+  $('adminBtn').onclick = async () => {
+    if (!isAdmin) return openModal();
+    try { await api('POST', 'logout'); } catch {}
+    isAdmin = false; resetForm(); render();
   };
-  $('changePass').onclick = () => openModal('change');
 
-  render();
+  /* ---------- Inicio ---------- */
+  (async () => {
+    try {
+      const [l, s] = await Promise.all([api('GET', 'links'), api('GET', 'session')]);
+      links = l; isAdmin = !!s.admin;
+    } catch (e) { loadError = e.message; }
+    render(true);
+  })();
 })();
 </script>
 </body>
